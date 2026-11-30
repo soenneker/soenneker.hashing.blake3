@@ -19,7 +19,8 @@ namespace Soenneker.Hashing.Blake3;
 public static partial class Blake3Hasher
 {
     private const int _parallelInputThreshold = 4096;
-    private const int _parallelMinChunks = 64;
+    private const int _chunksPerWorker = 128;
+    private const int _parallelMinChunks = 2 * _chunksPerWorker;
 
     /// <summary>
     /// Computes the BLAKE3 hash of the input and returns a 32-byte digest.
@@ -34,7 +35,7 @@ public static partial class Blake3Hasher
             throw new ArgumentNullException(nameof(input));
 
         var output = new byte[Blake3Constants.OutLen];
-        Hash((ReadOnlySpan<byte>)input, output);
+        Hash(input, output);
         return output;
     }
 
@@ -256,7 +257,7 @@ public static partial class Blake3Hasher
 
         ReadOnlySpan<byte> span = input.Span;
         int chunkCount = GetChunkCount(span.Length);
-        if (chunkCount < _parallelMinChunks)
+        if (chunkCount < _parallelMinChunks || Environment.ProcessorCount == 1)
         {
             HashSimdSequential(span, destination);
             return;
@@ -269,7 +270,7 @@ public static partial class Blake3Hasher
 
         try
         {
-            int workers = Math.Min(Environment.ProcessorCount, chunkCount);
+            int workers = Math.Min(Environment.ProcessorCount, chunkCount / _chunksPerWorker);
             int perWorker = (chunkCount + workers - 1) / workers;
             Parallel.For(0, workers, w =>
             {
@@ -457,8 +458,7 @@ public static partial class Blake3Hasher
 
     private static int GetChunkCount(int inputLength)
     {
-        int chunkCount = (inputLength + Blake3Constants.ChunkLen - 1) / Blake3Constants.ChunkLen;
-        return chunkCount == 0 ? 1 : chunkCount;
+        return inputLength == 0 ? 1 : 1 + (inputLength - 1) / Blake3Constants.ChunkLen;
     }
 
     private static void FinalizeHashFromChunkCvs(Span<uint> chunkCvs, int chunkCount, Span<byte> destination)
