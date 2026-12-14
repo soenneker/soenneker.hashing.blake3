@@ -45,7 +45,8 @@ public sealed class Blake3Util : IBlake3Util
 
         try
         {
-            await HashFile(path, result, buffer, cancellationToken).NoSync();
+            using var hasher = new Blake3Hasher.Incremental();
+            await HashFile(path, result, buffer, hasher, cancellationToken).NoSync();
             return result;
         }
         finally
@@ -67,15 +68,25 @@ public sealed class Blake3Util : IBlake3Util
         List<string> files = await _directoryUtil.GetFilesByExtension(path, "", true, cancellationToken)
                                                  .NoSync();
 
-        var result = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, byte[]>(files.Count, StringComparer.OrdinalIgnoreCase);
+        if (files.Count == 0)
+            return result;
 
-        foreach (string filePath in files)
+        using var hasher = new Blake3Hasher.Incremental();
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            byte[] hash = await HashFileToByteArray(filePath, cancellationToken)
-                .NoSync();
-            result[filePath] = hash;
+            foreach (string filePath in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var hash = new byte[32];
+                await HashFile(filePath, hash, buffer, hasher, cancellationToken).NoSync();
+                result[filePath] = hash;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return result;
@@ -96,6 +107,7 @@ public sealed class Blake3Util : IBlake3Util
 
         files.Sort(StringComparer.Ordinal);
 
+        using var fileHasher = new Blake3Hasher.Incremental();
         using var aggregateHasher = new Blake3Hasher.Incremental();
         byte[] readBuffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         var fileHash = new byte[32];
@@ -106,7 +118,7 @@ public sealed class Blake3Util : IBlake3Util
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                await HashFile(filePath, fileHash, readBuffer, cancellationToken).NoSync();
+                await HashFile(filePath, fileHash, readBuffer, fileHasher, cancellationToken).NoSync();
                 AppendLengthPrefixedUtf8(aggregateHasher, Path.GetRelativePath(path, filePath));
                 aggregateHasher.Append(fileHash);
             }
@@ -116,14 +128,14 @@ public sealed class Blake3Util : IBlake3Util
             ArrayPool<byte>.Shared.Return(readBuffer);
         }
 
-        byte[] aggregateHash = aggregateHasher.FinalizeHash();
-        return aggregateHash.ToHexLower();
+        aggregateHasher.FinalizeHash(fileHash);
+        return fileHash.ToHexLower();
     }
 
-    private async ValueTask HashFile(string path, Memory<byte> destination, byte[] buffer, CancellationToken cancellationToken)
+    private async ValueTask HashFile(string path, Memory<byte> destination, byte[] buffer, Blake3Hasher.Incremental hasher, CancellationToken cancellationToken)
     {
         await using FileStream stream = _fileUtil.OpenRead(path, log: false);
-        using var hasher = new Blake3Hasher.Incremental();
+        hasher.Reset();
 
         while (true)
         {

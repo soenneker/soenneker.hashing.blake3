@@ -126,15 +126,27 @@ public static partial class Blake3Hasher
     }
 
     /// <summary>
-    /// Computes the BLAKE3 hash of the input using a copy of the data. Use for large inputs when parallel hashing is desired.
+    /// Computes the BLAKE3 hash of the input directly for small inputs and via a temporary copy for parallel hashing of large inputs.
     /// </summary>
     /// <param name="input">The data to hash.</param>
     /// <returns>A 32-byte array containing the BLAKE3 hash.</returns>
     [Pure]
     public static byte[] HashParallelCopy(ReadOnlySpan<byte> input)
     {
-        byte[] copy = input.ToArray();
-        return HashParallel(copy);
+        if (input.Length < Blake3Constants.ChunkLen * _parallelMinChunks || Environment.ProcessorCount == 1)
+            return Hash(input);
+
+        byte[] copy = ArrayPool<byte>.Shared.Rent(input.Length);
+        try
+        {
+            input.CopyTo(copy);
+            return HashParallel(copy.AsMemory(0, input.Length));
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(copy.AsSpan(0, input.Length));
+            ArrayPool<byte>.Shared.Return(copy);
+        }
     }
 
     /// <summary>
@@ -177,7 +189,9 @@ public static partial class Blake3Hasher
 
     private static void HashChars(ReadOnlySpan<char> chars, Span<byte> output)
     {
-        int maxBytes = System.Text.Encoding.UTF8.GetMaxByteCount(chars.Length);
+        int maxBytes = chars.Length <= _parallelInputThreshold / 3
+            ? chars.Length * 3
+            : System.Text.Encoding.UTF8.GetByteCount(chars);
 
         if (maxBytes <= _parallelInputThreshold)
         {
@@ -191,7 +205,7 @@ public static partial class Blake3Hasher
         try
         {
             int n = System.Text.Encoding.UTF8.GetBytes(chars, rented);
-            Hash(rented.AsSpan(0, n), output);
+            Hash(rented.AsMemory(0, n), output);
             return;
         }
         finally
@@ -341,94 +355,62 @@ public static partial class Blake3Hasher
 
         Span<uint> cvStack = stackalloc uint[64 * 8];
         var cvStackLen = 0;
-        Span<uint> parentBlock = stackalloc uint[16];
-        Span<uint> leftCv = stackalloc uint[8];
-        Span<uint> rightCv = stackalloc uint[8];
-        Span<uint> chunkCv = stackalloc uint[8];
-        Span<uint> batchCvs = stackalloc uint[64];
+        int complete = chunkCount - 1;
+        AppendChunks(input, complete, 0, cvStack, ref cvStackLen);
+        FinishChunks(input[(complete * Blake3Constants.ChunkLen)..], (ulong)complete, cvStack, cvStackLen, destination);
+    }
 
-        int fullChunkCount = input.Length / Blake3Constants.ChunkLen;
-        int chunksBeforeLast = chunkCount - 1;
-        var i = 0;
-
-        if (Avx2.IsSupported)
+    private static void AppendChunks(ReadOnlySpan<byte> input, int count, ulong counter, Span<uint> stack, ref int depth)
+    {
+        Span<uint> batch = stackalloc uint[64];
+        Span<uint> parent = stackalloc uint[16];
+        int width = Avx2.IsSupported ? 8 : AdvSimd.IsSupported ? 4 : 1;
+        while (count > 0)
         {
-            for (; i + 8 <= chunksBeforeLast && i + 8 <= fullChunkCount; i += 8)
-            {
-                Blake3Avx2.ChunkToCvBatch(input, i, batchCvs);
+            int take = count >= width ? width : 1;
+            if (take == 8)
+                Blake3Avx2.ChunkToCvBatch(input, 0, batch, counter);
+            else if (take == 4)
+                Blake3Neon.ChunkToCvBatch(input, 0, batch, counter);
+            else
+                Blake3ChunkState.ChunkToCv(input[..Blake3Constants.ChunkLen], counter, 0, batch[..8]);
 
-                for (var k = 0; k < 8; k++)
-                    AddChunkCv(cvStack, ref cvStackLen, batchCvs.Slice(k * 8, 8), (ulong)(i + k + 1), parentBlock, leftCv, rightCv);
+            for (int i = 0; i < take; i++)
+            {
+                Span<uint> cv = batch.Slice(i * 8, 8);
+                // Each trailing zero closes one complete subtree.
+                for (ulong total = ++counter; (total & 1) == 0; total >>= 1)
+                {
+                    stack.Slice(--depth * 8, 8).CopyTo(parent);
+                    cv.CopyTo(parent[8..]);
+                    Blake3Compress.CompressCv(Blake3Constants.Iv, parent, 0, Blake3Constants.BlockLen, Blake3Flags.Parent, cv);
+                }
+
+                cv.CopyTo(stack.Slice(depth++ * 8, 8));
             }
+
+            input = input[(take * Blake3Constants.ChunkLen)..];
+            count -= take;
         }
-        else if (AdvSimd.IsSupported)
+    }
+
+    private static void FinishChunks(ReadOnlySpan<byte> last, ulong counter, ReadOnlySpan<uint> stack, int depth, Span<byte> destination)
+    {
+        Span<uint> current = stackalloc uint[8];
+        Span<uint> parent = stackalloc uint[16];
+        Blake3ChunkState.ChunkToCv(last, counter, 0, current);
+        while (depth > 0)
         {
-            for (; i + 4 <= chunksBeforeLast && i + 4 <= fullChunkCount; i += 4)
+            stack.Slice(--depth * 8, 8).CopyTo(parent);
+            current.CopyTo(parent[8..]);
+            if (depth == 0)
             {
-                Blake3Neon.ChunkToCvBatch(input, i, batchCvs);
-
-                for (var k = 0; k < 4; k++)
-                    AddChunkCv(cvStack, ref cvStackLen, batchCvs.Slice(k * 8, 8), (ulong)(i + k + 1), parentBlock, leftCv, rightCv);
-            }
-        }
-
-        for (; i < chunksBeforeLast; i++)
-        {
-            Blake3ChunkState.ChunkToCv(Blake3ChunkState.GetChunkSlice(input, i), (ulong)i, 0, chunkCv);
-            AddChunkCv(cvStack, ref cvStackLen, chunkCv, (ulong)(i + 1), parentBlock, leftCv, rightCv);
-        }
-
-        int lastChunk = chunkCount - 1;
-        Blake3ChunkState.ChunkToCv(Blake3ChunkState.GetChunkSlice(input, lastChunk), (ulong)lastChunk, 0, chunkCv);
-
-        int stackIdx = cvStackLen;
-        while (stackIdx > 0)
-        {
-            stackIdx--;
-            cvStack.Slice(stackIdx * 8, 8).CopyTo(leftCv);
-            leftCv.CopyTo(parentBlock.Slice(0, 8));
-            chunkCv.CopyTo(parentBlock.Slice(8, 8));
-
-            if (stackIdx == 0)
-            {
-                Blake3Compress.CompressRoot32(Blake3Constants.Iv, parentBlock, 0, Blake3Constants.BlockLen, Blake3Flags.Parent | Blake3Flags.Root, destination);
+                Blake3Compress.CompressRoot32(Blake3Constants.Iv, parent, 0, Blake3Constants.BlockLen, Blake3Flags.Parent | Blake3Flags.Root, destination);
                 return;
             }
 
-            Blake3Compress.CompressCv(Blake3Constants.Iv, parentBlock, 0, Blake3Constants.BlockLen, Blake3Flags.Parent, chunkCv);
+            Blake3Compress.CompressCv(Blake3Constants.Iv, parent, 0, Blake3Constants.BlockLen, Blake3Flags.Parent, current);
         }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PushCv(Span<uint> cvStack, ref int cvStackLen, ReadOnlySpan<uint> cv)
-    {
-        cv.CopyTo(cvStack.Slice(cvStackLen * 8, 8));
-        cvStackLen++;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PopCv(Span<uint> cvStack, ref int cvStackLen, Span<uint> cv)
-    {
-        cvStackLen--;
-        cvStack.Slice(cvStackLen * 8, 8).CopyTo(cv);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddChunkCv(Span<uint> cvStack, ref int cvStackLen, ReadOnlySpan<uint> newCv, ulong totalChunks, Span<uint> parentBlock, Span<uint> leftCv, Span<uint> rightCv)
-    {
-        newCv.CopyTo(rightCv);
-        ulong tc = totalChunks;
-
-        while ((tc & 1) == 0)
-        {
-            PopCv(cvStack, ref cvStackLen, leftCv);
-            leftCv.CopyTo(parentBlock.Slice(0, 8));
-            rightCv.CopyTo(parentBlock.Slice(8, 8));
-            Blake3Compress.CompressCv(Blake3Constants.Iv, parentBlock, 0, Blake3Constants.BlockLen, Blake3Flags.Parent, rightCv);
-            tc >>= 1;
-        }
-
-        PushCv(cvStack, ref cvStackLen, rightCv);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

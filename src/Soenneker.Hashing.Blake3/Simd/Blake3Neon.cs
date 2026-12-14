@@ -13,7 +13,7 @@ namespace Soenneker.Hashing.Blake3.Simd;
 internal static class Blake3Neon
 {
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void ChunkToCvBatch(ReadOnlySpan<byte> input, int startChunk, Span<uint> destWords)
+    public static void ChunkToCvBatch(ReadOnlySpan<byte> input, int startChunk, Span<uint> destWords, ulong counterOffset = 0)
     {
         Vector128<uint> v0 = V128(Blake3Constants.Iv[0]);
         Vector128<uint> v1 = V128(Blake3Constants.Iv[1]);
@@ -29,8 +29,9 @@ internal static class Blake3Neon
         Vector128<uint> v10 = V128(Blake3Constants.Iv[2]);
         Vector128<uint> v11 = V128(Blake3Constants.Iv[3]);
 
-        var ctrLo = Vector128.Create((uint)(startChunk + 0), (uint)(startChunk + 1), (uint)(startChunk + 2), (uint)(startChunk + 3));
-        Vector128<uint> ctrHi = Vector128<uint>.Zero;
+        ulong counter = counterOffset + (ulong)startChunk;
+        var ctrLo = Vector128.Create((uint)counter, (uint)(counter + 1), (uint)(counter + 2), (uint)(counter + 3));
+        var ctrHi = Vector128.Create((uint)(counter >> 32), (uint)((counter + 1) >> 32), (uint)((counter + 2) >> 32), (uint)((counter + 3) >> 32));
 
         int baseOff = startChunk * Blake3Constants.ChunkLen;
         Span<Vector128<uint>> m = stackalloc Vector128<uint>[16];

@@ -68,10 +68,10 @@ internal static class Blake3Avx2
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static unsafe void ChunkToCvBatch(ReadOnlySpan<byte> input, int startChunk, Span<uint> destWords)
+    public static unsafe void ChunkToCvBatch(ReadOnlySpan<byte> input, int startChunk, Span<uint> destWords, ulong counterOffset = 0)
     {
         ReadOnlySpan<byte> chunks = input.Slice(startChunk * Blake3Constants.ChunkLen, 8 * Blake3Constants.ChunkLen);
-        HashMany(chunks, Blake3Constants.Iv, (ulong)startChunk, 0, destWords);
+        HashMany(chunks, Blake3Constants.Iv, counterOffset + (ulong)startChunk, 0, destWords);
     }
 
     [SkipLocalsInit]

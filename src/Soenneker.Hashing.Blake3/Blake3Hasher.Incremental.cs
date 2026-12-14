@@ -1,5 +1,4 @@
 using Soenneker.Hashing.Blake3.ChunkState;
-using Soenneker.Hashing.Blake3.Compress;
 using Soenneker.Hashing.Blake3.Constants;
 using System;
 using System.Buffers;
@@ -26,17 +25,33 @@ public static partial class Blake3Hasher
             if (_finalized)
                 throw new InvalidOperationException("The hash has already been finalized.");
 
-            while (!input.IsEmpty)
-            {
-                // Keep the final full chunk buffered until more input proves it is not the root chunk.
-                if (_chunkLength == Blake3Constants.ChunkLen)
-                    CompleteBufferedChunk();
+            if (input.IsEmpty)
+                return;
 
+            if (_chunkLength != 0)
+            {
                 int take = Math.Min(Blake3Constants.ChunkLen - _chunkLength, input.Length);
                 input[..take].CopyTo(_chunk.AsSpan(_chunkLength));
                 _chunkLength += take;
                 input = input[take..];
+                if (input.IsEmpty)
+                    return;
+
+                AppendChunks(_chunk, 1, _completedChunks, _cvStack, ref _cvStackLength);
+                _completedChunks++;
             }
+
+            // The final chunk may need the root flag, even when it is exactly full.
+            if (input.Length > Blake3Constants.ChunkLen)
+            {
+                int count = (input.Length - 1) / Blake3Constants.ChunkLen;
+                AppendChunks(input, count, _completedChunks, _cvStack, ref _cvStackLength);
+                _completedChunks += (ulong)count;
+                input = input[(count * Blake3Constants.ChunkLen)..];
+            }
+
+            input.CopyTo(_chunk);
+            _chunkLength = input.Length;
         }
 
         /// <summary>
@@ -70,41 +85,16 @@ public static partial class Blake3Hasher
                 return;
             }
 
-            Span<uint> current = stackalloc uint[8];
-            Span<uint> left = stackalloc uint[8];
-            Span<uint> parentBlock = stackalloc uint[16];
-            Blake3ChunkState.ChunkToCv(_chunk.AsSpan(0, _chunkLength), _completedChunks, 0, current);
-
-            int stackIndex = _cvStackLength;
-            while (stackIndex > 0)
-            {
-                stackIndex--;
-                _cvStack.AsSpan(stackIndex * 8, 8).CopyTo(left);
-                left.CopyTo(parentBlock[..8]);
-                current.CopyTo(parentBlock[8..]);
-
-                if (stackIndex == 0)
-                {
-                    Blake3Compress.CompressRoot32(Blake3Constants.Iv, parentBlock, 0, Blake3Constants.BlockLen,
-                        Blake3Flags.Parent | Blake3Flags.Root, destination);
-                    return;
-                }
-
-                Blake3Compress.CompressCv(Blake3Constants.Iv, parentBlock, 0, Blake3Constants.BlockLen, Blake3Flags.Parent, current);
-            }
+            FinishChunks(_chunk.AsSpan(0, _chunkLength), _completedChunks, _cvStack, _cvStackLength, destination);
         }
 
-        private void CompleteBufferedChunk()
+        internal void Reset()
         {
-            Span<uint> cv = stackalloc uint[8];
-            Span<uint> parentBlock = stackalloc uint[16];
-            Span<uint> left = stackalloc uint[8];
-            Span<uint> right = stackalloc uint[8];
-
-            Blake3ChunkState.ChunkToCv(_chunk.AsSpan(0, Blake3Constants.ChunkLen), _completedChunks, 0, cv);
-            _completedChunks++;
-            AddChunkCv(_cvStack, ref _cvStackLength, cv, _completedChunks, parentBlock, left, right);
+            ObjectDisposedException.ThrowIf(_disposed, this);
             _chunkLength = 0;
+            _cvStackLength = 0;
+            _completedChunks = 0;
+            _finalized = false;
         }
 
         public void Dispose()
