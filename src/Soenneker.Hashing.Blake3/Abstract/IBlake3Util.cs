@@ -1,50 +1,61 @@
-using System.Collections.Generic;
-using System.Diagnostics.Contracts;
-using System.Threading;
-using System.Threading.Tasks;
+using System;
 
 namespace Soenneker.Hashing.Blake3.Abstract;
 
-/// <summary>
-/// Utility for BLAKE3 hashing of files and directories.
-/// </summary>
+/// <summary>Computes and verifies BLAKE3 digests of in-memory data.</summary>
 public interface IBlake3Util
 {
-    /// <summary>
-    /// Computes the BLAKE3 hash of the file at the given path and returns the digest as a lowercase hex string.
-    /// </summary>
-    /// <param name="path">The full path to the file.</param>
-    /// <param name="cancellationToken">Optional cancellation token.</param>
-    /// <returns>A 64-character lowercase hex string of the 32-byte BLAKE3 digest.</returns>
-    [Pure]
-    ValueTask<string> HashFile(string path, CancellationToken cancellationToken = default);
+    /// <summary>Returns the 32-byte BLAKE3 digest of the input.</summary>
+    byte[] Hash(byte[] input);
 
-    /// <summary>
-    /// Computes the BLAKE3 hash of the file at the given path and returns the 32-byte digest.
-    /// </summary>
-    /// <param name="path">The full path to the file.</param>
-    /// <param name="cancellationToken">Optional cancellation token.</param>
-    /// <returns>A 32-byte array containing the BLAKE3 hash of the file contents.</returns>
-    [Pure]
-    ValueTask<byte[]> HashFileToByteArray(string path, CancellationToken cancellationToken = default);
+    /// <summary>Returns the 32-byte BLAKE3 digest of the input.</summary>
+    byte[] Hash(ReadOnlySpan<byte> input);
 
-    /// <summary>
-    /// Computes the BLAKE3 hash of each file in the directory and its subdirectories.
-    /// </summary>
-    /// <param name="path">The full path to the directory.</param>
-    /// <param name="cancellationToken">Optional cancellation token.</param>
-    /// <returns>A dictionary of file path to 32-byte BLAKE3 digest.</returns>
-    [Pure]
-    ValueTask<Dictionary<string, byte[]>> HashDirectory(string path, 
-        CancellationToken cancellationToken = default);
+    /// <summary>Returns the 32-byte BLAKE3 digest of the input.</summary>
+    byte[] Hash(ReadOnlyMemory<byte> input);
 
-    /// <summary>
-    /// Computes a deterministic directory digest from each sorted, length-prefixed relative path and its file-content digest.
-    /// </summary>
-    /// <param name="path">The full path to the directory.</param>
-    /// <param name="cancellationToken">Optional cancellation token.</param>
-    /// <returns>A 64-character lowercase hex string of the aggregate BLAKE3 digest.</returns>
-    [Pure]
-    ValueTask<string> HashDirectoryToAggregateString(string path,
-        CancellationToken cancellationToken = default);
+    /// <summary>Writes the 32-byte BLAKE3 digest into the supplied destination.</summary>
+    void Hash(byte[] input, Span<byte> destination);
+
+    /// <summary>Writes the 32-byte BLAKE3 digest into the supplied destination.</summary>
+    void Hash(ReadOnlySpan<byte> input, Span<byte> destination);
+
+    /// <summary>Writes the 32-byte BLAKE3 digest into the supplied destination.</summary>
+    void Hash(ReadOnlyMemory<byte> input, Span<byte> destination);
+
+    /// <summary>Copies the input for parallel hashing and returns its 32-byte digest.</summary>
+    byte[] HashParallelCopy(ReadOnlySpan<byte> input);
+
+    /// <summary>Returns the 32-byte BLAKE3 digest of the UTF-8 encoded text.</summary>
+    byte[] Hash(string s);
+
+    /// <summary>Returns the BLAKE3 digest of the UTF-8 encoded text as lowercase hexadecimal.</summary>
+    string HashToString(string input);
+
+    /// <summary>Returns the 32-byte BLAKE3 digest of the UTF-8 encoded text.</summary>
+    byte[] Hash(ReadOnlySpan<char> chars);
+
+    /// <summary>Returns the 32-byte BLAKE3 digest of the input. Uses parallel hashing for large inputs.</summary>
+    byte[] HashParallel(byte[] input);
+
+    /// <summary>Returns the 32-byte BLAKE3 digest of the input. Uses parallel hashing for large inputs.</summary>
+    byte[] HashParallel(ReadOnlyMemory<byte> input);
+
+    /// <summary>Writes the 32-byte BLAKE3 digest into the supplied destination. Uses parallel hashing for large inputs.</summary>
+    void HashParallel(byte[] input, Span<byte> destination);
+
+    /// <summary>Writes the 32-byte BLAKE3 digest into the supplied destination. Uses parallel hashing for large inputs.</summary>
+    void HashParallel(ReadOnlyMemory<byte> input, Span<byte> destination);
+
+    /// <summary>Compares the computed digest with the expected 32-byte digest using a constant-time digest comparison.</summary>
+    bool Verify(ReadOnlySpan<byte> input, ReadOnlySpan<byte> expectedHash);
+
+    /// <summary>Compares the computed digest with the expected 32-byte digest using a constant-time digest comparison.</summary>
+    bool Verify(byte[] input, byte[] expectedHash);
+
+    /// <summary>Compares the computed digest with the expected 32-byte digest using a constant-time digest comparison.</summary>
+    bool Verify(string input, ReadOnlySpan<byte> expectedHash);
+
+    /// <summary>Compares the computed digest with the expected hexadecimal digest using a constant-time digest comparison.</summary>
+    bool Verify(string input, string expectedHashHex);
 }

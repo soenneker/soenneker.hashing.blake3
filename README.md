@@ -17,7 +17,7 @@ A high-performance .NET library for **BLAKE3** hashing and constant-time verific
 - **Span/Memory-friendly** — hashing from `byte[]`, `ReadOnlySpan<byte>`, `ReadOnlyMemory<byte>`, and in-place digest writing.
 - **Strings** — hash UTF-8 strings and get hex output via `Hash(string)` and `HashToString(string)`.
 - **Constant-time verification** — `Verify` uses `CryptographicOperations.FixedTimeEquals` for digest comparison.
-- **Blake3Util** — optional DI-registered utility for **file and directory** hashing (hash single files, whole directories, or an aggregate hash of a directory).
+- **Blake3Util** provides injectable in-memory hashing and verification.
 
 ## Installation
 
@@ -71,18 +71,13 @@ For large buffers, use the parallel API to spread work across cores and use SIMD
 
 Parallelism kicks in when the input is large enough to form multiple chunks (e.g. &gt; 4 KiB). For smaller inputs, the regular `Hash` methods are usually faster.
 
-### Blake3Util (file and directory hashing)
+### Dependency injection
 
-For file-based workflows, register `Blake3Util` (e.g. via `Blake3UtilRegistrar`) and inject `IBlake3Util`. It can hash individual files, entire directories, or produce a single aggregate hash for a directory (useful for integrity checks of a folder’s contents).
+Import `Soenneker.Hashing.Blake3.Registrars` and call `services.AddBlake3UtilAsScoped()` or `services.AddBlake3UtilAsSingleton()`. Inject `IBlake3Util` from `Soenneker.Hashing.Blake3.Abstract` for the same hashing and verification overloads as `Blake3Hasher`.
 
-| Method | Description |
-|--------|-------------|
-| `HashFile(path)` | Hash a file and return its BLAKE3 digest as a 64-character hex string. |
-| `HashFileToByteArray(path)` | Hash a file and return the 32-byte digest. |
-| `HashDirectory(path)` | Hash every file in a directory (recursive); returns a dictionary of file path → 32-byte digest. |
-| `HashDirectoryToAggregateString(path)` | Hash all files recursively, sort by path, and hash each length-prefixed relative path plus its content digest into one 64-character directory digest. |
+### File and directory hashing
 
-All file and directory methods are async and accept an optional `CancellationToken`. Missing directories, unreadable files, and cancellation are surfaced to the caller; files are never silently omitted from an integrity result. An empty directory returns the BLAKE3 digest of empty input.
+For `IBlake3FileUtil` and its dependency injection registrations, install [Soenneker.Hashing.Blake3.Files](https://github.com/soenneker/soenneker.hashing.blake3.files). Migrate file operations to `Soenneker.Hashing.Blake3.Files.Abstract.IBlake3FileUtil` and register it with `AddBlake3FileUtilAsScoped()` or `AddBlake3FileUtilAsSingleton()`.
 
 ### Verification
 

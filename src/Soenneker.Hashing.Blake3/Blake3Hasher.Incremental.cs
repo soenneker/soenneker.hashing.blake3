@@ -88,7 +88,8 @@ public static partial class Blake3Hasher
             FinishChunks(_chunk.AsSpan(0, _chunkLength), _completedChunks, _cvStack, _cvStackLength, destination);
         }
 
-        internal void Reset()
+        /// <summary>Discards the current digest state and reuses the buffers for a new hash.</summary>
+        public void Reset()
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _chunkLength = 0;
